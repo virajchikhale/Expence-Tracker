@@ -34,7 +34,8 @@ jobs:
       - run: pip install -r requirements-dev.txt ruff==0.16.10 pip-audit==2.10.1
       - run: ruff check .
       - run: pytest -q
-      - run: pip-audit -r requirements.txt
+      # CVE-2026-137940: Pillow ImageMath (Pillow comes with matplotlib), not used here; no fixed release yet
+      - run: pip-audit -r requirements.txt --ignore-vuln CVE-2026-137940
 
   frontend:
     runs-on: ubuntu-latest
