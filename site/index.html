@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Expense Tracker: balances for your own accounts and friends</title>
+  <meta name="description" content="A personal expense tracker with several accounts, transfers and money lent to friends. Try its balance rules on sample entries.">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="page.css">
+</head>
+<body>
+  <header>
+    <h1>Expense Tracker</h1>
+    <p class="lede">Keeps one balance for each of your accounts and one for each friend you lend to or borrow from. Add an old entry late, or delete one, and every later balance is still right.</p>
+    <p><a href="https://github.com/virajchikhale/Expence-Tracker">Source code on GitHub</a></p>
+  </header>
+
+  <main>
+    <section aria-labelledby="demo">
+      <h2 id="demo">How each entry changes the balances</h2>
+      <p>Ten invented entries for two accounts, Bank and Cash, and a friend, Asha. A friend’s balance above zero means they owe you.</p>
+      <p data-needs-js hidden>Untick an entry to leave it out, or add one with an early date, and watch the balances below it change.</p>
+      <p class="muted">Sample data. The calculation runs in your browser as a copy of the API’s rules; an automated test compares the two. Nothing is sent or saved.</p>
+
+      <div class="panel">
+        <dl class="totals">
+          <div><dt>Bank</dt><dd data-total="Bank">₹33,259</dd></div>
+          <div><dt>Cash</dt><dd data-total="Cash">₹1,550</dd></div>
+          <div><dt>Asha</dt><dd data-total="Asha">₹800</dd></div>
+        </dl>
+        <div class="scroll" role="region" aria-label="Entries" tabindex="0">
+          <table id="entries">
+            <thead>
+              <tr><th scope="col">Date</th><th scope="col">Entry</th><th scope="col">Type</th><th scope="col">Account</th><th scope="col" class="number">Amount</th><th scope="col" class="number">Balance after</th></tr>
+            </thead>
+            <tbody>
+            <tr data-id="1" data-added="1" data-date="2026-03-05" data-name="Opening balance" data-type="credit" data-amount="20000" data-account="Bank" data-category="Initial Balance">
+              <td>2026-03-05</td><td>Opening balance</td><td>credit</td><td>Bank</td><td class="number">₹20,000</td><td class="number">₹20,000</td>
+            </tr>
+            <tr data-id="3" data-added="3" data-date="2026-03-01" data-name="Salary" data-type="credit" data-amount="30000" data-account="Bank" data-category="Income">
+              <td>2026-03-01</td><td>Salary</td><td>credit</td><td>Bank</td><td class="number">₹30,000</td><td class="number">₹50,000</td>
+            </tr>
+            <tr data-id="2" data-added="2" data-date="2026-03-02" data-name="Rent" data-type="debit" data-amount="12000" data-account="Bank" data-category="Bills">
+              <td>2026-03-02</td><td>Rent</td><td>debit</td><td>Bank</td><td class="number">₹12,000</td><td class="number">₹38,000</td>
+            </tr>
+            <tr data-id="4" data-added="4" data-date="2026-03-06" data-name="Cash withdrawal" data-type="self_transferred" data-amount="3000" data-account="Bank" data-to-account="Cash" data-category="Other">
+              <td>2026-03-06</td><td>Cash withdrawal</td><td>self_transferred</td><td>Bank → Cash</td><td class="number">₹3,000</td><td class="number">₹35,000</td>
+            </tr>
+            <tr data-id="5" data-added="5" data-date="2026-03-07" data-name="Groceries" data-type="debit" data-amount="850" data-account="Cash" data-category="Food">
+              <td>2026-03-07</td><td>Groceries</td><td>debit</td><td>Cash</td><td class="number">₹850</td><td class="number">₹2,150</td>
+            </tr>
+            <tr data-id="6" data-added="6" data-date="2026-03-09" data-name="Lent to Asha" data-type="transferred" data-amount="1500" data-account="Bank" data-to-account="Asha" data-category="Other">
+              <td>2026-03-09</td><td>Lent to Asha</td><td>transferred</td><td>Bank → Asha</td><td class="number">₹1,500</td><td class="number">₹33,500</td>
+            </tr>
+            <tr data-id="7" data-added="7" data-date="2026-03-09" data-name="Bus pass" data-type="debit" data-amount="600" data-account="Cash" data-category="Transport">
+              <td>2026-03-09</td><td>Bus pass</td><td>debit</td><td>Cash</td><td class="number">₹600</td><td class="number">₹1,550</td>
+            </tr>
+            <tr data-id="8" data-added="8" data-date="2026-03-12" data-name="Asha paid for dinner" data-type="debt_incurred" data-amount="700" data-account="Asha" data-category="Food">
+              <td>2026-03-12</td><td>Asha paid for dinner</td><td>debt_incurred</td><td>Asha</td><td class="number">₹700</td><td class="number">₹800</td>
+            </tr>
+            <tr data-id="9" data-added="9" data-date="2026-03-15" data-name="Electricity" data-type="debit" data-amount="1240" data-account="Bank" data-category="Bills">
+              <td>2026-03-15</td><td>Electricity</td><td>debit</td><td>Bank</td><td class="number">₹1,240</td><td class="number">₹32,260</td>
+            </tr>
+            <tr data-id="10" data-added="10" data-date="2026-03-18" data-name="Shoe refund" data-type="credit" data-amount="999" data-account="Bank" data-category="Shopping">
+              <td>2026-03-18</td><td>Shoe refund</td><td>credit</td><td>Bank</td><td class="number">₹999</td><td class="number">₹33,259</td>
+            </tr>
+            </tbody>
+          </table>
+        </div>
+        <p id="status" role="status" data-needs-js hidden></p>
+        <form id="add" data-needs-js hidden>
+          <h3>Add an entry</h3>
+          <label>Date <input type="date" name="date" min="1900-01-01" value="2026-03-04" required></label>
+          <label>Type
+            <select name="type">
+              <option>debit</option><option>credit</option><option>self_transferred</option><option>transferred</option><option>debt_incurred</option>
+            </select>
+          </label>
+          <label>Account
+            <select name="account"><option>Bank</option><option>Cash</option><option>Asha</option></select>
+          </label>
+          <label id="to-field">To account
+            <select name="toAccount"><option>Cash</option><option>Asha</option><option>Bank</option></select>
+          </label>
+          <label>Amount <input type="number" name="amount" min="0.01" max="1000000000000" step="0.01" value="500" required></label>
+          <button class="primary">Add</button>
+          <button type="button" id="reset">Restore the sample</button>
+        </form>
+      </div>
+      <p>“Balance after” belongs to the entry’s own account. For a transfer that is the account the money left.</p>
+    </section>
+
+    <section aria-labelledby="app">
+      <h2 id="app">The app</h2>
+      <p>Screenshots of the real web app, filled with invented entries.</p>
+      <figure>
+        <img src="assets/dashboard.png" width="1280" height="800" alt="Dashboard with totals for personal balance, money lent, money owed and net worth, above lists of recent transactions, friends and accounts.">
+        <figcaption>Dashboard: latest transactions, what each friend owes, and personal accounts.</figcaption>
+      </figure>
+      <div class="split">
+        <figure>
+          <img src="assets/transactions.png" width="1280" height="800" loading="lazy" alt="Transactions page with a filter panel on the left and a table of entries, each with its amount and the balance after it.">
+          <figcaption>Transactions: filters by text, date, type, account, category and amount. Most recently added entries come first.</figcaption>
+        </figure>
+        <figure class="phone">
+          <img src="assets/transactions-phone.png" width="375" height="740" loading="lazy" alt="The same transactions as cards on a phone screen.">
+          <figcaption>The same page on a phone.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section aria-labelledby="how">
+      <h2 id="how">How it works</h2>
+      <p>The API stores entries, not running balances. When a list is read, it orders your entries by date, adds them up, and gives each one the balance of its account at that point. Entries on the same date count in the order they were added. Opening balances count first, whatever their date.</p>
+      <div class="scroll" role="region" aria-label="Entry types" tabindex="0">
+        <table>
+          <thead><tr><th scope="col">Type</th><th scope="col">Used for</th><th scope="col">Effect</th></tr></thead>
+          <tbody>
+            <tr><td><code>credit</code></td><td>Income, refunds</td><td>Adds to the account</td></tr>
+            <tr><td><code>debit</code></td><td>Spending</td><td>Takes from the account</td></tr>
+            <tr><td><code>self_transferred</code></td><td>Moving money between your accounts</td><td>Takes from one, adds to the other</td></tr>
+            <tr><td><code>transferred</code></td><td>Lending to a friend</td><td>Takes from your account, adds to the friend’s balance</td></tr>
+            <tr><td><code>debt_incurred</code></td><td>A friend paid for you</td><td>Takes from the friend’s balance</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Amounts must be above zero, and a transfer must name a different account that receives it. Every query is limited to the signed-in user.</p>
+      <h3>Built with</h3>
+      <p>FastAPI and MongoDB for the API, Next.js and React for the web app, Docker Compose to run both.</p>
+    </section>
+
+    <section aria-labelledby="limits">
+      <h2 id="limits">Limits</h2>
+      <ul>
+        <li>There is no hosted copy: you run it yourself. The README has the steps.</li>
+        <li>Accounts cannot be deleted yet, and an entry cannot be edited, only deleted.</li>
+        <li>The web app can delete only the entry added last. The API can delete any entry.</li>
+        <li>One currency, shown as ₹.</li>
+        <li>The limit on failed logins is kept in one process’s memory, so it is weaker where several copies run, such as on Vercel.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <p>Expense Tracker, MIT licence. <a href="https://github.com/virajchikhale/Expence-Tracker">github.com/virajchikhale/Expence-Tracker</a></p>
+  </footer>
+  <script type="module" src="demo.mjs"></script>
+</body>
+</html>

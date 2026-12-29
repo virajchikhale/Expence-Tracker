@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, CreditCard, TrendingUp, TrendingDown, Users, Eye, EyeOff, TrendingUpDown, Wallet2, Coins } from 'lucide-react';
 import { apiService } from '@/lib/api';
+import { money } from '@/lib/utils';
 import Navbar from '../../components/navbar/page'; 
 
 // --- TYPE DEFINITIONS (Adjust in your actual types.ts file) ---
@@ -68,6 +69,7 @@ const Dashboard = () => {
   // const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAddTransaction, setShowAddTransaction] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [showAddAccount, setShowAddAccount] = useState(false);
   const [hideBalances, setHideBalances] = useState(true);
   const [accountSearchTerm, setAccountSearchTerm] = useState('');
@@ -127,14 +129,23 @@ const Dashboard = () => {
 
   const handleAddTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!(newTransaction.amount > 0)) {
+      alert('Enter an amount greater than 0.');
+      return;
+    }
+    if (['transferred', 'self_transferred'].includes(newTransaction.type) && !newTransaction.to_account) {
+      alert('Choose the account the money goes to.');
+      return;
+    }
+    setSaving(true);
     try {
-      setShowAddTransaction(false);
       // Only include to_account if it has a value
       const tx = { ...newTransaction };
       if (!tx.to_account) {
         delete tx.to_account;
       }
       await apiService.createTransaction(tx);
+      setShowAddTransaction(false);
       await fetchData(); // Refresh data
 
       setNewTransaction({
@@ -150,6 +161,9 @@ const Dashboard = () => {
       console.log('Transaction added:', newTransaction);
     } catch (error) {
       console.error('Error adding transaction:', error);
+      alert('The transaction was not saved. Check the account and the other fields.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -239,12 +253,14 @@ useEffect(() => {
   };
 
   // Calculations updated to use account.balance
-  const personalBalance = personalAccounts.reduce((sum, acc) => sum + acc.balance, 0);
+  const toCents = (total: number) => Number(total.toFixed(2)) + 0; // no float leftovers, never -0
+  const personalBalance = toCents(personalAccounts.reduce((sum, acc) => sum + acc.balance, 0));
   console.log('Personal Balance:', personalBalance);
   const totalLent = friendAccounts.filter(acc => acc.balance > 0).reduce((sum, acc) => sum + acc.balance, 0);
   console.log('totalLent:', totalLent);
   const totalOwed = friendAccounts.filter(acc => acc.balance < 0).reduce((sum, acc) => sum + Math.abs(acc.balance), 0);
   console.log('totalOwed:', totalOwed);
+  const netWorth = toCents(personalBalance + totalLent - totalOwed);
   
   // Note: These income/expense totals are still client-side estimates based on recent transactions.
   // For accuracy, this logic might move to the backend in the future.
@@ -291,7 +307,7 @@ useEffect(() => {
                 <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Personal Balance</p>
                 <div className="flex items-center gap-2">
                   <p className="text-2xl font-bold text-gray-900 dark:text-white">
-                    {hideBalances ? '****' : `₹${personalBalance.toLocaleString()}`}
+                    {hideBalances ? '****' : money(personalBalance)}
                   </p>
                 </div>
               </div>
@@ -312,7 +328,7 @@ useEffect(() => {
               <div>
                 <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Money Lent</p>
                 <p className="text-2xl font-bold text-green-600 dark:text-green-400">
-                  {hideBalances ? '****' : `₹${totalLent.toLocaleString()}`}
+                  {hideBalances ? '****' : money(totalLent)}
                 </p>
               </div>
               <div className="p-3 bg-green-100 dark:bg-gray-900 rounded-full">
@@ -326,7 +342,7 @@ useEffect(() => {
               <div>
                 <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Money Owed</p>
                 <p className="text-2xl font-bold text-red-600 dark:text-red-400">
-                  {hideBalances ? '****' : `₹${totalOwed.toLocaleString()}`}
+                  {hideBalances ? '****' : money(totalOwed)}
                 </p>
               </div>
               <div className="p-3 bg-red-100 dark:bg-gray-900 rounded-full">
@@ -339,8 +355,8 @@ useEffect(() => {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Net Worth</p>
-                <p className={`text-2xl font-bold ${(personalBalance + totalLent - totalOwed) >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
-                  {hideBalances ? '****' : `₹${(personalBalance + totalLent - totalOwed).toLocaleString()}`}
+                <p className={`text-2xl font-bold ${netWorth >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
+                  {hideBalances ? '****' : money(netWorth)}
                 </p>
               </div>
               <div className="p-3 bg-purple-100 dark:bg-gray-900 rounded-full">
@@ -406,7 +422,7 @@ useEffect(() => {
                         {transaction.type === 'credit' ? '+ ' : 
                          transaction.type === 'transferred' ? '↗ ' : 
                          transaction.type === 'self_transferred' ? '↔ ' : 
-                         transaction.type === 'debt_incurred' ? '↙ ' : '- '}₹{transaction.amount.toLocaleString()}
+                         transaction.type === 'debt_incurred' ? '↙ ' : '- '}{money(transaction.amount)}
                       </p>
                     </div>
                   </div>
@@ -449,8 +465,8 @@ useEffect(() => {
                       <p className={`font-semibold ${friend.balance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
                         {hideBalances ? '****' : 
                          friend.balance >= 0 ? 
-                         `+₹${friend.balance.toLocaleString()}` : 
-                         `-₹${Math.abs(friend.balance).toLocaleString()}`
+                         `+${money(friend.balance)}` : 
+                         `-${money(Math.abs(friend.balance))}`
                         }
                       </p>
                       <p className="text-xs text-gray-500 dark:text-gray-400">
@@ -498,7 +514,7 @@ useEffect(() => {
                   </div>
                   <div className="text-right">
                     <p className={`font-semibold ${account.balance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
-                      {hideBalances ? '****' : `₹${account.balance.toLocaleString()}`}
+                      {hideBalances ? '****' : money(account.balance)}
                     </p>
                   </div>
                 </div>
@@ -682,7 +698,8 @@ useEffect(() => {
                     e.preventDefault();
                     handleAddTransaction(e);
                   }}
-                  className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700"
+                  disabled={saving}
+                  className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50"
                 >
                   Add Transaction
                 </button>

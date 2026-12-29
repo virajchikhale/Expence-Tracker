@@ -1,8 +1,10 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Query, Depends, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from pydantic import BaseModel, Field, EmailStr
-from typing import List, Dict, Optional
+from pydantic import BaseModel, Field, EmailStr, model_validator
+from typing import List, Dict, Literal, Optional
 from passlib.context import CryptContext
 from datetime import date, datetime, timedelta # 'date' is imported
 import jwt
@@ -13,6 +15,7 @@ import base64
 import pandas as pd
 import os
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo.errors import DuplicateKeyError
 from pymongo.server_api import ServerApi
 from bson import ObjectId
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,6 +23,8 @@ import certifi
 
 # Constants and configuration
 import logging
+import math
+import re
 import secrets
 import threading
 import time
@@ -110,6 +115,9 @@ async def lifespan(app: FastAPI):
        
         # Create compound unique index on accounts (user_id, name)
         await app.mongodb["accounts"].create_index([("user_id", 1), ("name", 1)], unique=True)
+
+        # Lists and balances read one user's transactions in the order they were added
+        await app.mongodb["transactions"].create_index([("user_id", 1), ("created_at", 1), ("_id", 1)])
     except Exception as e:
         print(f"MongoDB connection error: {e}")
         raise
@@ -135,6 +143,13 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, exc: RequestValidationError):
+    # The default answer repeats the rejected input, and a NaN in it cannot be written as JSON (that gave a 500)
+    errors = [{"type": e["type"], "loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
 
 
 @app.get("/health", include_in_schema=False)
@@ -168,13 +183,15 @@ class Token(BaseModel):
 class TokenData(BaseModel):
     email: Optional[str] = None
 
+MAX_AMOUNT = 1e12       # keeps every total finite and exact to the cent
+
 # Account models
 class AccountBase(BaseModel):
     name: str = Field(..., min_length=1)
     type: str = Field(..., description="Type of account, e.g., 'personal' or 'friend'")
 
 class AccountCreate(AccountBase):
-    initial_balance: float = 0.0
+    initial_balance: float = Field(0.0, ge=-MAX_AMOUNT, le=MAX_AMOUNT, allow_inf_nan=False)
 
 class AccountResponse(AccountBase):
     id: str
@@ -183,6 +200,10 @@ class AccountResponse(AccountBase):
 class AccountListResponse(BaseModel):
     success: bool = True
     accounts: List[AccountResponse]
+
+TRANSFER_TYPES = ("transferred", "self_transferred")
+OPENING_CATEGORY = "Initial Balance"
+BALANCE_FIELDS = ("date", "type", "amount", "category", "account", "to_account")
 
 # Transaction models
 class TransactionBase(BaseModel):
@@ -199,7 +220,21 @@ class TransactionBase(BaseModel):
     status: Optional[str] = "Pending"
 
 class TransactionCreate(TransactionBase):
-    pass
+    amount: float = Field(gt=0, le=MAX_AMOUNT, allow_inf_nan=False)
+    type: Literal["debit", "credit", "debt_incurred", "transferred", "self_transferred"]
+
+    @model_validator(mode="after")
+    def check_date_transfer_and_category(self):
+        if self.date.year < 1900:       # very early dates break the sorting and the spending reports
+            raise ValueError("the date must be 1900-01-01 or later")
+        if self.type in TRANSFER_TYPES:
+            if self.to_account in (None, "", "None"):
+                raise ValueError("to_account is required for a transfer")
+            if self.to_account == self.account:
+                raise ValueError("a transfer needs two different accounts")
+        if self.category == OPENING_CATEGORY:
+            raise ValueError(f"the category '{OPENING_CATEGORY}' is reserved for opening balances")
+        return self
 
 class TransactionUpdate(BaseModel):
     status: str
@@ -208,14 +243,15 @@ class TransactionResponse(TransactionBase):
     id: str
 
 class TransactionFilterPayload(BaseModel):
-    page: int = 1
-    limit: int = 20
-    searchTerm: Optional[str] = None
+    page: int = Field(1, ge=1, le=1_000_000)
+    limit: int = Field(20, ge=1, le=100)
+    searchTerm: Optional[str] = Field(None, max_length=200, pattern=r"^[^\x00]*$")    # MongoDB refuses NUL
     dateFrom: Optional[date] = None
     dateTo: Optional[date] = None
     type: Optional[List[str]] = None  # Now a list
     categories: Optional[List[str]] = None
     accounts: Optional[List[str]] = None
+    to_account: Optional[List[str]] = None
     minAmount: Optional[float] = None
     maxAmount: Optional[float] = None
 
@@ -278,8 +314,20 @@ async def get_user_by_email(app, email: str):
         return user
     return None
 
+async def find_users_ignoring_case(app, email: str) -> list:
+    """Users stored before e-mails were lower-cased may have capitals, even two differing only in capitals."""
+    same_email = {"$expr": {"$eq": [{"$toLower": {"$ifNull": ["$email", ""]}}, {"$literal": email.lower()}]}}
+    return await app.mongodb["users"].find(same_email).to_list(length=None)
+
+async def find_login_user(app, email: str):
+    user = await get_user_by_email(app, email) or await get_user_by_email(app, email.lower())
+    if user:
+        return user
+    matches = await find_users_ignoring_case(app, email)
+    return matches[0] if len(matches) == 1 else None    # never guess between two people
+
 async def authenticate_user(app, email: str, password: str):
-    user = await get_user_by_email(app, email)
+    user = await find_login_user(app, email)
     if not user:
         verify_password(password, _DUMMY_HASH)      # same cost as a real check: no user enumeration by timing
         return False
@@ -305,6 +353,28 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
     if user is None:
         raise credentials_exception
     return user
+
+def balance_changes(transaction: dict) -> Dict[str, float]:
+    """How much one stored transaction adds to or takes from each account."""
+    kind = transaction["type"].lower()
+    amount = float(transaction["amount"])
+    if not math.isfinite(amount):       # saved before amounts were checked; it would turn every total into NaN
+        return {}
+    account, to_account = transaction["account"], transaction.get("to_account")
+    if kind == "credit":
+        return {account: amount}
+    if kind in ("debit", "debt_incurred"):
+        return {account: -amount}
+    if kind in TRANSFER_TYPES and account != to_account:
+        changes = {account: -amount}
+        if to_account and to_account != "None":
+            changes[to_account] = amount
+        return changes
+    return {}
+
+def to_cents(total: float) -> float:
+    """Drop what float sums leave behind, such as 5.6e-17; adding 0.0 turns -0.0 into 0.0."""
+    return round(total, 2) + 0.0
 
 # Expense Tracker class that uses MongoDB
 class ExpenseTracker:
@@ -332,7 +402,7 @@ class ExpenseTracker:
                     place="Opening Balance",
                     amount=abs(initial_balance),
                     transaction_type=trans_type,
-                    category="Initial Balance",
+                    category=OPENING_CATEGORY,
                     account_name=name
                 )
             return account_id
@@ -356,47 +426,6 @@ class ExpenseTracker:
             if not to_account_exists:
                 raise ValueError(f"Account '{to_account}' does not exist.")
 
-        prev_balance = 0.0
-
-        # 1. Fetch outgoing transactions (account_name is the sender)
-        outgoing_cursor = self.transactions_collection.find({
-            "user_id": self.user_id,
-            "account": account_name
-        }).sort("date", 1)
-
-        async for t in outgoing_cursor:
-            t_type = t.get("type", "").lower()
-            t_amount = float(t.get("amount", 0))
-            if t_type == "credit":
-                prev_balance += t_amount
-            elif t_type in ["debit", "debt_incurred", "transferred", "self_transferred"]:
-                prev_balance -= t_amount
-
-        # 2. Fetch incoming transfer transactions (account_name is the receiver)
-        incoming_cursor = self.transactions_collection.find({
-            "user_id": self.user_id,
-            "to_account": account_name,
-            "type": {"$in": ["transferred", "self_transferred"]}
-        }).sort("date", 1)
-
-        async for t in incoming_cursor:
-            t_amount = float(t.get("amount", 0))
-            prev_balance += t_amount
-
-        # Apply this transaction
-        transaction_balance = prev_balance
-        t_type = transaction_type.lower()
-
-        if t_type == "credit":
-            transaction_balance += amount
-        elif t_type in ["debit", "debt_incurred"]:
-            transaction_balance -= amount
-        elif t_type in ["transferred", "self_transferred"]:
-            if account_name == to_account:
-                transaction_balance += amount  # Incoming
-            else:
-                transaction_balance -= amount  # Outgoing
-
         transaction = {
             'user_id': self.user_id,
             'date': transaction_date,
@@ -409,8 +438,7 @@ class ExpenseTracker:
             'to_account': to_account,
             'paid_by': paid_by,
             'status': status,
-            'created_at': datetime.utcnow(),
-            'transaction_balance': transaction_balance
+            'created_at': datetime.utcnow()
         }
 
         result = await self.transactions_collection.insert_one(transaction)
@@ -434,37 +462,53 @@ class ExpenseTracker:
                 {"_id": ObjectId(transaction_id), "user_id": self.user_id},
                 {"$set": {"status": new_status}}
             )
-            return result.modified_count > 0
+            return result.matched_count > 0
         except Exception as e:
             print(f"Error updating transaction: {e}")
             return False
     
-    async def get_transactions(self, limit=None):
-        cursor = self.transactions_collection.find({"user_id": self.user_id})
-        cursor = cursor.sort("created_at", -1)
+    async def get_transactions(self, limit=None, fields=None):
+        cursor = self.transactions_collection.find({"user_id": self.user_id}, fields)
+        cursor = cursor.sort([("created_at", -1), ("_id", -1)])
         if limit:
             cursor = cursor.limit(limit)
         transactions = []
-        async for doc in cursor:
+        for doc in await cursor.to_list(length=None):
             doc["id"] = str(doc["_id"])
             # Format date back to "YYYY-MM-DD" for response consistency
             if isinstance(doc["date"], datetime):
-                doc["date"] = doc["date"].strftime("%Y-%m-%d")
+                doc["date"] = doc["date"].date().isoformat()
             del doc["_id"]
             transactions.append(doc)
         return transactions
     
+    async def add_running_balances(self, transactions):
+        """Set each transaction's balance: its account's total once every entry up to it, by date, is counted.
+
+        Entries on the same date count in the order they were added. Opening balances count first, because
+        they are dated on the day the account was created and older entries may be added later.
+        """
+        history = await self.get_transactions(fields=BALANCE_FIELDS)
+        history.reverse()       # oldest entry first; the sort below keeps that order within a date
+        history.sort(key=lambda t: (t.get("category") != OPENING_CATEGORY, t["date"]))
+        totals: Dict[str, float] = {}
+        balance_after = {}
+        for t in history:
+            for account, change in balance_changes(t).items():
+                totals[account] = totals.get(account, 0.0) + change
+            balance_after[t["id"]] = to_cents(totals.get(t["account"], 0.0))
+        for t in transactions:
+            t["transaction_balance"] = balance_after.get(t["id"])
+        return transactions
+
     async def get_transactions_by_filter(self, filters: TransactionFilterPayload):
         query_filter = {"user_id": self.user_id}
 
         print(f"Filters received: {filters}")
 
         if filters.searchTerm:
-            query_filter["$or"] = [
-                {"description": {"$regex": filters.searchTerm, "$options": "i"}},
-                {"place": {"$regex": filters.searchTerm, "$options": "i"}},
-                {"category": {"$regex": filters.searchTerm, "$options": "i"}},
-            ]
+            contains_text = {"$regex": re.escape(filters.searchTerm), "$options": "i"}
+            query_filter["$or"] = [{field: contains_text} for field in ("description", "place", "category")]
 
         date_filter = {}
         if filters.dateFrom:
@@ -483,6 +527,8 @@ class ExpenseTracker:
             query_filter["category"] = {"$in": filters.categories}
         if filters.accounts:
             query_filter["account"] = {"$in": filters.accounts}
+        if filters.to_account:
+            query_filter["to_account"] = {"$in": filters.to_account}
 
         amount_filter = {}
         if filters.minAmount is not None:
@@ -493,13 +539,14 @@ class ExpenseTracker:
             query_filter["amount"] = amount_filter
 
         skip = (filters.page - 1) * filters.limit
-        cursor = self.transactions_collection.find(query_filter).sort("created_at", -1).skip(skip).limit(filters.limit)
+        cursor = self.transactions_collection.find(query_filter).sort([("created_at", -1), ("_id", -1)])
+        cursor = cursor.skip(skip).limit(filters.limit)
 
         transactions = []
         async for doc in cursor:
             doc["id"] = str(doc["_id"])
             if isinstance(doc["date"], datetime):
-                doc["date"] = doc["date"].strftime("%Y-%m-%d")
+                doc["date"] = doc["date"].date().isoformat()
             del doc["_id"]
             transactions.append(doc)
 
@@ -509,25 +556,12 @@ class ExpenseTracker:
         accounts_cursor = self.accounts_collection.find({"user_id": self.user_id})
         accounts = await accounts_cursor.to_list(length=None)
         balances = {account['name']: 0.0 for account in accounts}
-        transactions = await self.get_transactions()
+        transactions = await self.get_transactions(fields=BALANCE_FIELDS)
         
         for transaction in transactions:
-            account = transaction['account']
-            amount = float(transaction['amount'])
-            transaction_type = transaction['type'].lower()
-            to_account = transaction['to_account']
-            
-            if transaction_type == "credit":
-                balances[account] += amount
-            elif transaction_type == "debit":
-                balances[account] -= amount
-            elif transaction_type == "debt_incurred":
-                balances[account] -= amount
-            elif transaction_type in ["transferred", "self_transferred"]:
-                balances[account] -= amount
-                if to_account != "None":
-                    balances[to_account] += amount
-        return balances
+            for account, change in balance_changes(transaction).items():
+                balances[account] += change
+        return {account: to_cents(total) for account, total in balances.items()}
     
     # --- CHANGE 3: The date parameters are now `date` objects.
     async def get_spending_by_category(self, start_date: Optional[date] = None, end_date: Optional[date] = None):
@@ -540,14 +574,14 @@ class ExpenseTracker:
         # --- FIX: The `date` column from the DB is now datetime, so convert it with pd.to_datetime
         df['date'] = pd.to_datetime(df['date'])
         
-        if start_date and end_date:
-            # Convert input `date` objects to `datetime` for comparison
-            start_dt = pd.to_datetime(start_date)
-            end_dt = pd.to_datetime(end_date)
-            df = df[(df['date'] >= start_dt) & (df['date'] <= end_dt)]
+        # Convert input `date` objects to `datetime` for comparison
+        if start_date:
+            df = df[df['date'] >= pd.to_datetime(start_date)]
+        if end_date:
+            df = df[df['date'] <= pd.to_datetime(end_date)]
         
         if not df.empty:
-            debit_df = df[df['type'].str.lower() == 'debit']
+            debit_df = df[(df['type'].str.lower() == 'debit') & (df['category'] != OPENING_CATEGORY)]
             if not debit_df.empty:
                 category_spending = debit_df.groupby('category')['amount'].sum().to_dict()
                 return category_spending
@@ -586,7 +620,7 @@ class ExpenseTracker:
         df['date'] = pd.to_datetime(df['date'])
         
         if not df.empty:
-            debit_df = df[df['type'].str.lower() == 'debit']
+            debit_df = df[(df['type'].str.lower() == 'debit') & (df['category'] != OPENING_CATEGORY)]
             if not debit_df.empty:
                 debit_df['Month'] = debit_df['date'].dt.strftime('%Y-%m')
                 monthly_spending = debit_df.groupby('Month')['amount'].sum()
@@ -670,12 +704,14 @@ async def create_user(user: UserCreate):
         raise HTTPException(status_code=422, detail="Password must be at least 10 characters")
     if len(user.password.encode()) > 72:
         raise HTTPException(status_code=422, detail="Password must be at most 72 bytes")
-    existing_user = await get_user_by_email(app, user.email)
-    if existing_user:
+    if await find_users_ignoring_case(app, user.email):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email already registered")
     hashed_password = get_password_hash(user.password)
-    user_data = UserInDB(email=user.email, username=user.username, full_name=user.full_name, hashed_password=hashed_password)
-    new_user = await app.mongodb["users"].insert_one(user_data.dict())
+    user_data = UserInDB(email=user.email.lower(), username=user.username, full_name=user.full_name, hashed_password=hashed_password)
+    try:
+        new_user = await app.mongodb["users"].insert_one(user_data.dict())
+    except DuplicateKeyError:       # another sign-up with this e-mail finished first
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email already registered")
     created_user = await app.mongodb["users"].find_one({"_id": new_user.inserted_id})
     return {"id": str(created_user["_id"]), "email": created_user["email"], "username": created_user["username"], "full_name": created_user.get("full_name")}
 
@@ -691,10 +727,10 @@ async def get_users(current_user: dict = Depends(get_current_user)):
 
 # Transaction endpoints (no changes)
 @app.get("/api/transactions", response_model=TransactionListResponse)
-async def get_transactions(limit: int = Query(10, description="Number of transactions to return"), current_user: dict = Depends(get_current_user)):
+async def get_transactions(limit: int = Query(10, ge=1, le=100, description="Number of transactions to return"), current_user: dict = Depends(get_current_user)):
     try:
         tracker = await get_tracker(current_user)
-        transactions = await tracker.get_transactions(limit)
+        transactions = await tracker.add_running_balances(await tracker.get_transactions(limit))
         return {"success": True, "transactions": transactions}
     except Exception:
         logger.exception("Unhandled error"); raise HTTPException(status_code=500, detail="Internal server error")
@@ -704,10 +740,10 @@ async def filter_transactions(payload: TransactionFilterPayload, current_user: d
     print(f"Filtering transactions with payload: {payload}")
     try:
         tracker = await get_tracker(current_user)
-        transactions = await tracker.get_transactions_by_filter(payload)
+        transactions = await tracker.add_running_balances(await tracker.get_transactions_by_filter(payload))
         return {"success": True, "transactions": transactions}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"An unexpected error occurred: {e}")
+    except Exception:
+        logger.exception("Unhandled error"); raise HTTPException(status_code=500, detail="Internal server error")
 
 @app.post("/api/transactions", response_model=SuccessResponse)
 async def add_transaction(transaction: TransactionCreate, current_user: dict = Depends(get_current_user)):
