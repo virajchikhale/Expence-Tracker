@@ -1,0 +1,48 @@
+/* Shared look for project pages (Ink & Amber). Copy as is; put page-specific rules in page.css. */
+:root {
+  color-scheme: light dark;
+  --bg: #FAF8F4; --panel: #F1EEE7; --line: #D9D5CC;
+  --text: #1C1A17; --muted: #6B675F; --accent: #B4690E;
+  --sans: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --serif: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111315; --panel: #181B1E; --line: #2A2D31;
+    --text: #ECE9E2; --muted: #8E8B84; --accent: #E8A33D;
+  }
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.6 var(--sans); }
+header, main, footer { width: min(100% - 2.5rem, 62rem); margin-inline: auto; }
+header { padding-block: 3.5rem 1.5rem; }
+section { padding-block: 2rem; border-top: 1px solid var(--line); }
+footer { padding-block: 2rem 3rem; border-top: 1px solid var(--line); color: var(--muted); }
+h1, h2, h3 { font-family: var(--serif); font-weight: 600; line-height: 1.2; text-wrap: balance; }
+h1 { margin: 0 0 .75rem; font-size: clamp(2rem, 1.4rem + 2.6vw, 3.25rem); }
+h2 { margin: 0 0 1rem; font-size: 1.6rem; }
+h3 { margin: 1.5rem 0 .5rem; font-size: 1.15rem; }
+p, li { max-width: 68ch; }
+a { color: inherit; text-decoration-color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: .2em; }
+a:hover { color: var(--accent); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.lede { font-size: 1.2rem; }
+.muted, figcaption { color: var(--muted); }
+figcaption { margin-top: .5rem; font-size: .9rem; }
+.panel { padding: 1.25rem; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.label { display: inline-block; padding: .1rem .5rem; border: 1px solid var(--accent); border-radius: 4px; font: .8rem/1.6 var(--mono); }
+.split { display: grid; gap: 1.5rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
+.split > * { min-width: 0; }
+figure { margin: 0; }
+img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; }
+code, pre { font-family: var(--mono); font-size: .9rem; }
+pre { margin: 0; padding: 1rem; overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; line-height: 1.5; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: .5rem .75rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+button, select, input { min-height: 2.75rem; padding: .5rem .9rem; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--muted); border-radius: 6px; }
+button { cursor: pointer; }
+button[aria-pressed="true"], button.primary { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+summary { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }

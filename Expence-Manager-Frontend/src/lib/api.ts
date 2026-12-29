@@ -199,7 +199,7 @@ class ApiService {
   /**
    * Fetch filtered transactions using the /api/transactions/filter endpoint.
    * This method matches the backend API as shown in the provided curl example.
-   * @param filterParams The filter object (page, limit, searchTerm, dateFrom, dateTo, type, categories, accounts, minAmount, maxAmount)
+   * @param filterParams The filter object (page, limit, searchTerm, dateFrom, dateTo, type, categories, accounts, to_account, minAmount, maxAmount)
    */
   async getTransactionsFilter(filterParams: {
     page?: number;
@@ -210,6 +210,7 @@ class ApiService {
     type?: string[];
     categories?: string[];
     accounts?: string[];
+    to_account?: string[];
     minAmount?: number;
     maxAmount?: number;
   }): Promise<Transaction[]> {

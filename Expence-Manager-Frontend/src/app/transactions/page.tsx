@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Search, X, ChevronDown, Filter} from 'lucide-react';
 import { apiService } from '@/lib/api';
+import { money } from '@/lib/utils';
 import { useDebounce } from 'use-debounce';
 import Navbar from '../../components/navbar/page'; 
 
@@ -31,15 +32,20 @@ interface Transaction {
     transaction_balance?: number;
 }
 
+const PAGE_SIZE = 20;
+
 // --- MAIN DASHBOARD COMPONENT ---
 const Dashboard = () => {
     const [transactions, setTransactions] = useState<Transaction[]>([]);
     const [allAccounts, setAllAccounts] = useState<Account[]>([]);
     const [loading, setLoading] = useState(true);
     const [hasMore, setHasMore] = useState(true);
-    const [page, setPage] = useState(1);
+    const [loadFailed, setLoadFailed] = useState(false);
+    const [reloads, setReloads] = useState(0);
     const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
-    const observer = useRef<IntersectionObserver | null>(null);
+    const nextPage = useRef(1);
+    const latestRequest = useRef(0);
+    const listEnd = useRef<HTMLDivElement>(null);
 
     // --- FILTER STATE ---
     const [filters, setFilters] = useState({
@@ -67,11 +73,14 @@ const Dashboard = () => {
     };
 
     const fetchTransactions = useCallback(async (reset = false) => {
+        const request = ++latestRequest.current;
+        if (reset) nextPage.current = 1;
         setLoading(true);
+        setLoadFailed(false);
         try {
             const params: Record<string, string | number | string[] | undefined> = {
-                page: reset ? 1 : page,
-                limit: 20,
+                page: nextPage.current,
+                limit: PAGE_SIZE,
             };
             if (filters.searchTerm) params.searchTerm = filters.searchTerm;
             if (filters.dateFrom) params.dateFrom = filters.dateFrom;
@@ -91,17 +100,24 @@ const Dashboard = () => {
 
             const newTransactions = await apiService.getTransactionsFilter(params);
 
-            setTransactions(prev => reset ? newTransactions : [...prev, ...newTransactions]);
-            setHasMore(newTransactions.length > 0);
-            if (reset) setPage(2);
-            else setPage(prev => prev + 1);
+            // A newer request (changed filters) replaced this one
+            if (request !== latestRequest.current) return;
+
+            // Entries added meanwhile push older ones onto the next page, so skip rows already shown
+            setTransactions(prev => reset ? newTransactions :
+                [...prev, ...newTransactions.filter(t => !prev.some(shown => shown.id === t.id))]);
+            setHasMore(newTransactions.length === PAGE_SIZE);
+            nextPage.current += 1;
 
         } catch (error) {
             console.error('Error fetching transactions:', error);
+            if (request !== latestRequest.current) return;
+            setLoadFailed(true);
+            if (reset) setTransactions([]);     // these rows belong to the previous filters
         } finally {
-            setLoading(false);
+            if (request === latestRequest.current) setLoading(false);
         }
-    }, [page, filters]);
+    }, [filters]);
 
     useEffect(() => {
         fetchAccounts();
@@ -109,23 +125,22 @@ const Dashboard = () => {
 
     useEffect(() => {
         fetchTransactions(true);
-    }, [fetchTransactions, filters.searchTerm, filters.dateFrom, filters.dateTo, filters.type, filters.categories, filters.accounts, filters.minAmount, filters.maxAmount]);
+    }, [fetchTransactions, reloads]);
 
     // Update filters.searchTerm only after debounce
     useEffect(() => {
         setFilters(prev => ({ ...prev, searchTerm: debouncedSearchInput }));
     }, [debouncedSearchInput]);
 
-    const lastTransactionElementRef = useCallback((node: HTMLTableRowElement | null) => {
-        if (loading) return;
-        if (observer.current) observer.current.disconnect();
-        observer.current = new IntersectionObserver(entries => {
-            if (entries[0].isIntersecting && hasMore) {
-                fetchTransactions();
-            }
+    // Load the next page when the end of the list comes into view
+    useEffect(() => {
+        if (loading || loadFailed || !hasMore || !listEnd.current) return;
+        const observer = new IntersectionObserver(entries => {
+            if (entries[0].isIntersecting) fetchTransactions();
         });
-        if (node) observer.current.observe(node);
-    }, [loading, hasMore, fetchTransactions]);
+        observer.observe(listEnd.current);
+        return () => observer.disconnect();
+    }, [loading, loadFailed, hasMore, fetchTransactions]);
 
     const handleFilterChange = React.useCallback((filterName: string, value: string | string[]) => {
         if (filterName === 'searchTerm') {
@@ -190,7 +205,7 @@ const Dashboard = () => {
 
     // Check if any filters are active
     const hasActiveFilters = filters.searchTerm || filters.dateFrom || filters.dateTo || filters.type.length > 0 || 
-                           filters.categories.length > 0 || filters.accounts.length > 0 || 
+                           filters.categories.length > 0 || filters.accounts.length > 0 || filters.to_account.length > 0 ||
                            filters.minAmount || filters.maxAmount;
 
     const FilterSidebar = React.useMemo(() => {
@@ -206,6 +221,7 @@ const Dashboard = () => {
                         <input
                             type="text"
                             placeholder="Description, place..."
+                            maxLength={200}
                             value={searchInput}
                             onChange={e => handleFilterChange('searchTerm', e.target.value)}
                             className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -314,7 +330,7 @@ const Dashboard = () => {
 
     try {
         await apiService.deleteLatestTransaction();
-        fetchTransactions(true);               // refresh the list
+        setReloads(n => n + 1);               // refresh the list with the filters set by now
     } catch (error: unknown) {               // ① don’t use any
         const message =
         error instanceof Error               // ② narrow to Error
@@ -398,10 +414,9 @@ const Dashboard = () => {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {transactions.map((transaction, index) => {
-                                        const isLastElement = transactions.length === index + 1;
+                                    {transactions.map(transaction => {
                                         return (
-                                            <tr key={transaction.id} ref={isLastElement ? lastTransactionElementRef : null} className="border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-900">
+                                            <tr key={transaction.id} className="border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-900">
                                                 <td className="p-4 text-sm text-gray-600 dark:text-gray-300 whitespace-nowrap">{new Date(transaction.date).toLocaleDateString()}</td>
                                                 <td className="p-4 min-w-0">
                                                     <div className="font-medium text-gray-800 dark:text-white truncate">{transaction.place}</div>
@@ -419,10 +434,10 @@ const Dashboard = () => {
                                                         {transaction.type === 'credit' ? '+ ' : 
                                                           transaction.type === 'transferred' ? '↗ ' : 
                                                           transaction.type === 'self_transferred' ? '↔ ' : 
-                                                          transaction.type === 'debt_incurred' ? '↙ ' : '- '}₹{transaction.amount.toLocaleString()}
+                                                          transaction.type === 'debt_incurred' ? '↙ ' : '- '}{money(transaction.amount)}
                                                     </div>
                                                     <div className="text-xs text-gray-500 dark:text-gray-400 font-normal mt-1">
-                                                        Bal: ₹{transaction.transaction_balance !== undefined ? transaction.transaction_balance.toLocaleString() : '--'}
+                                                        Bal: {money(transaction.transaction_balance)}
                                                     </div>
                                                 </td>
                                             </tr>
@@ -434,12 +449,10 @@ const Dashboard = () => {
 
                         {/* Mobile Card Layout */}
                         <div className="md:hidden">
-                            {transactions.map((transaction, index) => {
-                                const isLastElement = transactions.length === index + 1;
+                            {transactions.map(transaction => {
                                 return (
                                     <div 
                                         key={transaction.id} 
-                                        ref={isLastElement ? lastTransactionElementRef : null}
                                         className="border-b border-gray-100 dark:border-gray-800 p-4 space-y-3 bg-white dark:bg-black"
                                     >
                                         <div className="flex justify-between items-start">
@@ -449,9 +462,9 @@ const Dashboard = () => {
                                             </div>
                                             <div className={`font-semibold text-right ml-4 ${transaction.type === 'credit' ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
                                                 <div>
-                                                    {transaction.type === 'credit' ? '+' : '-'}₹{transaction.amount.toLocaleString()}
+                                                    {transaction.type === 'credit' ? '+' : '-'}{money(transaction.amount)}
                                                 </div>
-                                                <div className="text-xs text-gray-500 dark:text-gray-400 font-normal mt-1">Bal: ₹{transaction.transaction_balance !== undefined ? transaction.transaction_balance.toLocaleString() : '--'}</div>
+                                                <div className="text-xs text-gray-500 dark:text-gray-400 font-normal mt-1">Bal: {money(transaction.transaction_balance)}</div>
                                             </div>
                                         </div>
                                         <div className="flex flex-wrap gap-2 text-sm text-gray-600 dark:text-gray-300">
@@ -464,8 +477,17 @@ const Dashboard = () => {
                             })}
                         </div>
 
+                        {/* One marker below both layouts: only one of them is visible at a time */}
+                        <div ref={listEnd} className="h-px" />
+
                         {loading && <div className="text-center p-4">Loading more...</div>}
-                        {!loading && transactions.length === 0 && (
+                        {loadFailed && (
+                            <div role="alert" className="text-center p-4 text-red-600 dark:text-red-400">
+                                Could not load transactions.{' '}
+                                <button onClick={() => fetchTransactions()} className="underline font-medium">Retry</button>
+                            </div>
+                        )}
+                        {!loading && !loadFailed && transactions.length === 0 && (
                             <div className="text-center p-10 text-gray-500 dark:text-gray-400">
                                 <div className="text-lg mb-2">No transactions found</div>
                                 <div className="text-sm">Try adjusting your filters</div>
